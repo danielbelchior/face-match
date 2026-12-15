@@ -78,6 +78,7 @@
   .box.click:hover { box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
   .box.sel { border-color: var(--accent); border-width: 3px; box-shadow: 0 0 0 3px rgba(37,99,235,.35); }
   .box.sel span { background: var(--accent); color: #fff; }
+  .fprev { border-radius: 6px; background-repeat: no-repeat; outline: 2px solid var(--accent); flex: none; }
   .facebar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; min-height: 34px; }
   dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); padding: 16px; max-width: 96vw; }
   dialog::backdrop { background: rgba(0,0,0,.55); }
@@ -321,11 +322,33 @@ async function delPhoto(rel) {
 }
 
 /* ---------- Visualizador: caixas clicáveis para dar nome a cada rosto ---------- */
-let viewer = null;  // { rel, rostos, tamanho, sel, meta }
+// O rosto selecionado é seguido pela caixa (não pelo índice), e nada muda a seleção
+// enquanto você digita: só o seu clique ou o fim do *seu* salvamento.
+let viewer = null;  // { rel, rostos, tamanho, sel, editable, draft, saving: [caixas], barKey }
+const isSaving = (v, box) => !!box && v.saving.some(b => boxIou(b, box) > 0.5);
+
+function boxIou(a, b) {
+  const ix = Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]));
+  const iy = Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
+  const inter = ix * iy, uni = a[2] * a[3] + b[2] * b[3] - inter;
+  return uni > 0 ? inter / uni : 0;
+}
+
+function findBox(box, rostos) {
+  let best = null, bi = 0.3;
+  rostos.forEach((r, i) => { const v = boxIou(box, r.caixa); if (v > bi) { bi = v; best = i; } });
+  return best;
+}
 
 function boxLabel(r) {
   if (r.nome) return `${r.nome} ${r.similaridade.toFixed(2)}`;
   return r.melhor_candidato ? `? ${r.melhor_candidato} ${r.similaridade.toFixed(2)}` : "?";
+}
+
+function facePreview(r) {
+  const [W, H] = viewer.tamanho, [x, y, w, h] = r.caixa, s = 56 / Math.max(w, h);
+  return `<div class="fprev" style="width:${w * s}px;height:${h * s}px;background-image:url('${img(viewer.rel, 1280)}');
+    background-size:${W * s}px ${H * s}px;background-position:${-x * s}px ${-y * s}px"></div>`;
 }
 
 function renderViewer() {
@@ -336,31 +359,49 @@ function renderViewer() {
     return `<div class="box ${r.nome ? "ok" : ""} ${v.editable ? "click" : ""} ${v.sel === i ? "sel" : ""}" data-i="${i}"
       style="left:${x / W * 100}%;top:${y / H * 100}%;width:${w / W * 100}%;height:${h / H * 100}%"><span>${esc(boxLabel(r))}</span></div>`;
   }).join("");
-  const bar = $("#facebar", d);
-  const n = (v.rostos || []).length, known = (v.rostos || []).filter(r => r.nome).length;
-  if (!v.editable) {
-    bar.innerHTML = `<span class="muted">${n} rosto(s) detectado(s).</span>`;
-  } else if (v.sel === null) {
+  d.querySelectorAll(".box.click").forEach(b => b.onclick = ev => { ev.stopPropagation(); selectFace(+b.dataset.i); });
+  renderFaceBar();
+}
+
+function renderFaceBar() {
+  const d = $("#dlg"), v = viewer, bar = $("#facebar", d);
+  const rs = v.rostos || [], n = rs.length, known = rs.filter(r => r.nome).length;
+  const r = v.sel !== null ? rs[v.sel] : null;
+  const busy = r ? isSaving(v, r.caixa) : false;
+  // só recria a barra quando muda o que ela mostra, para não atrapalhar quem está digitando
+  const key = JSON.stringify(r ? [v.editable, n, v.sel, r.caixa, r.nome, busy] : [v.editable, v.rostos === null, n, known]);
+  if (key === v.barKey) return;
+  v.barKey = key;
+  if (!v.editable) { bar.innerHTML = `<span class="muted">${n} rosto(s) detectado(s).</span>`; return; }
+  if (!r) {
     bar.innerHTML = v.rostos === null ? `<span class="muted">Detectando rostos…</span>`
       : n ? `<span class="muted">${n} rosto(s), ${known} reconhecido(s). <b>Clique num rosto para dar um nome.</b></span>`
           : `<span class="muted">Nenhum rosto detectado nesta foto.</span>`;
-  } else {
-    const r = v.rostos[v.sel];
-    bar.innerHTML = `
-      <span>Rosto ${v.sel + 1} de ${n}:</span>
-      <input type="text" id="faceName" list="names" placeholder="Nome (existente ou novo)" maxlength="40" value="${esc(r.nome || "")}">
-      <datalist id="names">${state.pessoas.map(p => `<option value="${esc(p.nome)}">`).join("")}</datalist>
-      <button class="primary" id="btnSaveFace">${r.nome ? "Confirmar / corrigir" : "Salvar nome"}</button>
-      <button id="btnNextFace" title="Próximo rosto sem nome">Próximo sem nome →</button>
-      <span class="muted" style="font-size:12.5px">${r.nome ? "Salvar de novo acrescenta este rosto como mais uma foto da pessoa." : ""}</span>`;
-    const inp = $("#faceName", d);
-    inp.focus(); inp.select();
-    const save = () => saveFace(inp.value);
-    $("#btnSaveFace", d).onclick = save;
-    inp.onkeydown = ev => { if (ev.key === "Enter") save(); if (ev.key === "Escape") { ev.preventDefault(); viewer.sel = null; renderViewer(); } };
-    $("#btnNextFace", d).onclick = () => selectNextUnnamed();
+    return;
   }
-  d.querySelectorAll(".box.click").forEach(b => b.onclick = ev => { ev.stopPropagation(); viewer.sel = +b.dataset.i; renderViewer(); });
+  bar.innerHTML = `
+    ${facePreview(r)}
+    <span>Rosto ${v.sel + 1} de ${n}:</span>
+    <input type="text" id="faceName" list="names" placeholder="Nome (existente ou novo)" maxlength="40" ${busy ? "disabled" : ""}>
+    <datalist id="names">${state.pessoas.map(p => `<option value="${esc(p.nome)}">`).join("")}</datalist>
+    <button class="primary" id="btnSaveFace" ${busy ? "disabled" : ""}>${busy ? "Salvando…" : r.nome ? "Confirmar / corrigir" : "Salvar nome"}</button>
+    <button id="btnNextFace" title="Próximo rosto sem nome">Próximo sem nome →</button>
+    <span class="muted" style="font-size:12.5px">${r.nome && !busy ? "Salvar de novo acrescenta este rosto como mais uma foto da pessoa." : ""}</span>`;
+  const inp = $("#faceName", d);
+  inp.value = v.draft ?? (r.nome || "");
+  inp.oninput = () => { v.draft = inp.value; };
+  inp.onkeydown = ev => {
+    if (ev.key === "Enter") { ev.preventDefault(); saveFace(inp.value); }
+    if (ev.key === "Escape") { ev.preventDefault(); selectFace(null); }
+  };
+  $("#btnSaveFace", d).onclick = () => saveFace(inp.value);
+  $("#btnNextFace", d).onclick = () => selectNextUnnamed();
+  if (!busy) { inp.focus(); v.draft == null ? inp.select() : inp.setSelectionRange(inp.value.length, inp.value.length); }
+}
+
+function selectFace(i) {
+  viewer.sel = i; viewer.draft = null;
+  renderViewer();
 }
 
 function selectNextUnnamed() {
@@ -368,36 +409,55 @@ function selectNextUnnamed() {
   const start = viewer.sel === null ? 0 : viewer.sel + 1;
   for (let k = 0; k < rs.length; k++) {
     const i = (start + k) % rs.length;
-    if (!rs[i].nome) { viewer.sel = i; return renderViewer(); }
+    if (!rs[i].nome) return selectFace(i);
   }
-  viewer.sel = null; renderViewer(); toast("Todos os rostos já têm nome");
+  selectFace(null); toast("Todos os rostos já têm nome");
 }
 
 async function loadViewerFaces() {
-  const r = await api(`/api/rostos?caminho=${encodeURIComponent(viewer.rel)}`);
-  viewer.rostos = r.rostos; viewer.tamanho = r.tamanho;
-  if (viewer.sel !== null && viewer.sel >= r.rostos.length) viewer.sel = null;
+  const v = viewer;
+  const r = await api(`/api/rostos?caminho=${encodeURIComponent(v.rel)}`);
+  if (viewer !== v) return;
+  const selBox = v.sel !== null && v.rostos ? v.rostos[v.sel].caixa : null;
+  v.rostos = r.rostos; v.tamanho = r.tamanho;
+  v.sel = selBox ? findBox(selBox, r.rostos) : null;  // mantém o MESMO rosto selecionado
   renderViewer();
 }
 
 async function saveFace(name) {
+  const v = viewer;
+  if (v.sel === null) return;
+  const box = v.rostos[v.sel].caixa;   // a caixa é fixada AGORA, no momento do Enter/clique
+  if (isSaving(v, box)) return;
   name = name.trim();
   if (!name) return toast("Escreva ou escolha um nome", true);
-  const r = viewer.rostos[viewer.sel];
+  v.saving.push(box); v.draft = null; renderViewer();
+  const done = () => { v.saving = v.saving.filter(b => b !== box); };
   try {
-    const res = await api(`/api/atribuir?origem=${encodeURIComponent(viewer.rel)}&nome=${encodeURIComponent(name)}&caixa=${r.caixa.join(",")}`, { method: "POST" });
+    const res = await api(`/api/atribuir?origem=${encodeURIComponent(v.rel)}&nome=${encodeURIComponent(name)}&caixa=${box.join(",")}`, { method: "POST" });
     toast(`${res.nome}: ${res.fotos} foto${res.fotos > 1 ? "s" : ""}`);
     state = await api("/api/estado");
-    await loadViewerFaces();
-    selectNextUnnamed();
+    const r = await api(`/api/rostos?caminho=${encodeURIComponent(v.rel)}`);
+    done();
+    if (viewer !== v) return;
+    // se você continuou no rosto que acabou de salvar, pula para o próximo sem nome;
+    // se já tinha clicado em outro, fica nele (seguindo pela caixa) e mantém o que digitou
+    const stayed = v.sel !== null && boxIou(v.rostos[v.sel].caixa, box) > 0.5;
+    const selBox = v.sel !== null ? v.rostos[v.sel].caixa : null;
+    v.rostos = r.rostos; v.tamanho = r.tamanho;
+    v.sel = selBox ? findBox(selBox, r.rostos) : null;
+    renderViewer();
+    if (stayed) selectNextUnnamed();
     loadAll();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    done(); renderViewer(); toast(e.message, true);
+  }
 }
 
 function openImage(rel, meta = "") {
   const d = $("#dlg");
   const editable = !rel.startsWith("faces/");
-  viewer = { rel, rostos: null, tamanho: null, sel: null, editable };
+  viewer = { rel, rostos: null, tamanho: null, sel: null, editable, draft: null, saving: [], barKey: null };
   d.innerHTML = `
     <div class="boxwrap"><img src="${img(rel, 1280)}" alt=""><div id="boxes"></div></div>
     <div class="facebar" id="facebar"></div>
