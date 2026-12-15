@@ -1,0 +1,6 @@
+models/*.onnx
+faces/
+desconhecidos/
+venv/
+__pycache__/
+.env
