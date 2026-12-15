@@ -1,0 +1,14 @@
+[Unit]
+Description=face-match - reconhecimento facial da campainha
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/face-match
+EnvironmentFile=-/opt/face-match/.env
+ExecStart=/opt/face-match/venv/bin/python face_service.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

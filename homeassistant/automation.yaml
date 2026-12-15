@@ -1,0 +1,27 @@
+alias: Campainha - anunciar visitante
+description: Ring tocou -> snapshot -> face-match -> anúncio na Alexa
+mode: single
+triggers:
+  - trigger: state
+    entity_id: event.porta_da_frente_ding      # ajuste para a sua entidade
+actions:
+  - delay: "00:00:02"
+  - action: camera.snapshot
+    target:
+      entity_id: camera.porta_da_frente_live   # ajuste para a sua entidade
+    data:
+      filename: /config/www/ring/ding.jpg
+  - action: shell_command.reconhecer_rosto
+    response_variable: resp
+  - variables:
+      nomes: "{{ (resp.stdout | from_json(default={})).get('nomes', []) }}"
+  - action: notify.alexa_media_echo_sala      # ajuste para o seu Echo
+    data:
+      message: >-
+        {% if nomes | count > 0 %}
+          {{ nomes | join(' e ') }} {{ 'está' if nomes | count == 1 else 'estão' }} na porta.
+        {% else %}
+          Tem alguém na porta.
+        {% endif %}
+      data:
+        type: announce
