@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>face-match</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --fg: #1d2129; --muted: #6b7280; --line: #e3e6eb;
+    --accent: #2563eb; --ok: #15803d; --okbg: #dcfce7; --bad: #b91c1c; --badbg: #fee2e2;
+    --warn: #a16207; --warnbg: #fef3c7; --chip: #eef2ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111318; --card: #1a1d24; --fg: #e6e8ec; --muted: #9aa1ad; --line: #2a2f39;
+      --accent: #60a5fa; --ok: #4ade80; --okbg: #14321f; --bad: #f87171; --badbg: #3b1717;
+      --warn: #fbbf24; --warnbg: #3a2e0e; --chip: #1e2742;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line);
+           padding: 10px 18px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  header h1 { font-size: 17px; margin: 0; }
+  .stats { color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .stats b { color: var(--fg); font-weight: 600; }
+  .spacer { flex: 1; }
+  button, .btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--fg);
+           padding: 6px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+  button:hover, .btn:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: wait; }
+  input[type=text], input[type=password], select { font: inherit; padding: 6px 9px; border-radius: 7px;
+           border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  nav { display: flex; gap: 4px; padding: 10px 18px 0; border-bottom: 1px solid var(--line); background: var(--card); }
+  nav button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px; color: var(--muted); }
+  nav button.on { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+  nav .count { background: var(--chip); border-radius: 9px; padding: 0 7px; margin-left: 4px; font-size: 12px; }
+  main { padding: 18px; max-width: 1400px; margin: 0 auto; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0; }
+  .card .head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+  .thumb { position: relative; border-radius: 8px; overflow: hidden; background: var(--bg); aspect-ratio: 1;
+           border: 2px solid transparent; cursor: zoom-in; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb.noface { border-color: var(--bad); }
+  .thumb .tag { position: absolute; left: 4px; bottom: 4px; font-size: 11px; padding: 1px 6px; border-radius: 6px;
+           background: var(--badbg); color: var(--bad); }
+  .thumb .del { position: absolute; top: 4px; right: 4px; padding: 0 7px; font-size: 13px; line-height: 22px;
+           opacity: 0; transition: opacity .15s; }
+  .thumb:hover .del { opacity: 1; }
+  @media (hover: none) { .thumb .del { opacity: 1; } }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  tr:last-child td { border-bottom: none; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; margin: 1px 3px 1px 0; font-size: 12.5px; background: var(--chip); }
+  .chip.ok { background: var(--okbg); color: var(--ok); }
+  .chip.unk { background: var(--warnbg); color: var(--warn); }
+  .st { font-weight: 600; }
+  .st.s2 { color: var(--ok); } .st.s4, .st.s5 { color: var(--bad); }
+  .mthumb { width: 86px; height: 58px; border-radius: 6px; overflow: hidden; position: relative; background: var(--bg); cursor: zoom-in; }
+  .mthumb img { width: 100%; height: 100%; object-fit: cover; }
+  .empty { padding: 30px; text-align: center; color: var(--muted); }
+  .boxwrap { position: relative; display: inline-block; max-width: 100%; }
+  .boxwrap img { max-width: min(92vw, 1100px); max-height: 72vh; display: block; border-radius: 8px; }
+  .box { position: absolute; border: 2px solid var(--warn); border-radius: 4px; }
+  .box.ok { border-color: var(--ok); }
+  .box span { position: absolute; left: -2px; top: -22px; font-size: 12px; padding: 1px 6px; border-radius: 4px;
+              background: var(--warn); color: #000; white-space: nowrap; }
+  .box.ok span { background: var(--ok); color: #000; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); padding: 16px; max-width: 96vw; }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  .dlg-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  .dlg-actions .spacer { flex: 1; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--fg); color: var(--bg);
+           padding: 8px 16px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
+  #toast.show { opacity: .95; }
+  #toast.err { background: var(--bad); color: #fff; }
+  .live { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  .live input { margin: 0; }
+  .details { font-size: 12.5px; color: var(--muted); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>face-match</h1>
+  <div class="stats" id="stats"></div>
+  <div class="spacer"></div>
+  <button id="btnTest" title="Envia uma foto para /reconhecer">Testar foto</button>
+  <button id="btnRefresh">Atualizar</button>
+  <button id="btnReload" class="primary" title="Relê a pasta faces/ e recalcula os embeddings">Recarregar banco</button>
+</header>
+<nav id="tabs">
+  <button data-tab="pessoas" class="on">Pessoas <span class="count" id="cPessoas">0</span></button>
+  <button data-tab="desconhecidos">Desconhecidos <span class="count" id="cDesc">0</span></button>
+  <button data-tab="matches">Matches</button>
+  <button data-tab="requisicoes">Requisições</button>
+</nav>
+<main id="main"></main>
+
+<dialog id="dlg"></dialog>
+<dialog id="login">
+  <h3 style="margin-top:0">Chave da API</h3>
+  <p class="muted" style="margin-top:0">O serviço exige a <code>FACE_API_KEY</code>. Ela fica guardada num cookie deste navegador.</p>
+  <form id="loginForm" method="dialog" style="display:flex;gap:8px">
+    <input type="password" id="loginKey" placeholder="FACE_API_KEY" autofocus required style="flex:1">
+    <button class="primary">Entrar</button>
+  </form>
+</dialog>
+<input type="file" id="filePick" accept="image/*" multiple hidden>
+<div id="toast"></div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const img = (rel, w) => `/img/${rel.split("/").map(encodeURIComponent).join("/")}${w ? `?w=${w}` : ""}`;
+const fmtTime = ts => new Date(ts * 1000).toLocaleString("pt-PT", {day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit"});
+const fileTime = rel => { const m = rel.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/); return m ? `${m[3]}/${m[2]} ${m[4]}:${m[5]}` : ""; };
+const fmtUptime = s => s < 3600 ? `${Math.floor(s/60)} min` : s < 86400 ? `${Math.floor(s/3600)} h` : `${Math.floor(s/86400)} d`;
+
+let state = null, logAll = [], tab = location.hash.slice(1) || "pessoas", liveTimer = null;
+
+function toast(msg, err = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = "", err ? 4500 : 2200);
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: "same-origin", ...opts });
+  if (r.status === 401) { await askKey(); return api(path, opts); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.erro || `HTTP ${r.status}`);
+  return data;
+}
+
+let keyPromise = null;  // várias chamadas com 401 esperam o mesmo login
+function askKey() {
+  keyPromise ??= new Promise(resolve => {
+    const d = $("#login");
+    $("#loginForm").onsubmit = () => {
+      document.cookie = `face_key=${encodeURIComponent($("#loginKey").value)}; path=/; max-age=31536000; SameSite=Strict`;
+      d.close(); keyPromise = null; resolve();
+    };
+    d.showModal();
+  });
+  return keyPromise;
+}
+
+async function loadAll() {
+  [state, logAll] = await Promise.all([api("/api/estado"), api("/api/log?n=500")]);
+  render();
+}
+
+function renderStats() {
+  const fotos = state.pessoas.reduce((a, p) => a + p.validas, 0);
+  const matches = logAll.filter(e => e.rota === "/reconhecer");
+  const last = matches[0];
+  $("#stats").innerHTML = `
+    <span><b>${state.pessoas.length}</b> pessoas</span>
+    <span><b>${fotos}</b> fotos válidas</span>
+    <span>limiar <b>${state.config.limiar}</b></span>
+    <span>no ar há <b>${fmtUptime(state.uptime_s)}</b></span>
+    ${last ? `<span>último toque <b>${fmtTime(last.ts)}</b></span>` : ""}`;
+  $("#cPessoas").textContent = state.pessoas.length;
+  $("#cDesc").textContent = state.desconhecidos.length;
+}
+
+function render() {
+  renderStats();
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  ({ pessoas: renderPessoas, desconhecidos: renderDesc, matches: renderMatches, requisicoes: renderReqs })[tab]();
+  clearInterval(liveTimer);
+  if ((tab === "matches" || tab === "requisicoes") && $("#live")?.checked) {
+    liveTimer = setInterval(async () => { logAll = await api("/api/log?n=500"); state && renderStats();
+      ({ matches: renderMatches, requisicoes: renderReqs })[tab](); }, 5000);
+  }
+}
+
+/* ---------- Pessoas ---------- */
+function renderPessoas() {
+  const m = $("#main");
+  m.innerHTML = `
+    <div class="toolbar">
+      <input type="text" id="newName" placeholder="Nome da nova pessoa" maxlength="40">
+      <button class="primary" id="btnNew">Adicionar fotos…</button>
+      <span class="muted">Fotos com borda vermelha não têm rosto detectado e são ignoradas.</span>
+    </div>
+    <div id="people"></div>`;
+  $("#btnNew").onclick = () => {
+    const n = $("#newName").value.trim();
+    if (!n) { $("#newName").focus(); return toast("Escreva o nome primeiro", true); }
+    pickFiles(files => uploadTo(n, files));
+  };
+  const box = $("#people");
+  if (!state.pessoas.length) { box.innerHTML = `<div class="card empty">Ninguém cadastrado ainda. Adicione uma pessoa acima ou atribua uma foto da aba Desconhecidos.</div>`; return; }
+  box.innerHTML = state.pessoas.map(p => `
+    <div class="card">
+      <div class="head">
+        <h2>${esc(p.nome)}</h2>
+        <span class="muted">${p.validas} válida${p.validas === 1 ? "" : "s"} de ${p.fotos.length}</span>
+        <div class="spacer"></div>
+        <button data-add="${esc(p.nome)}">+ Fotos</button>
+      </div>
+      <div class="grid">
+        ${p.fotos.map(f => `
+          <div class="thumb ${f.rosto ? "" : "noface"}" data-open="${esc(f.caminho)}">
+            <img loading="lazy" src="${img(f.caminho, 240)}" alt="">
+            ${f.rosto ? "" : `<span class="tag">sem rosto</span>`}
+            <button class="del danger" data-del="${esc(f.caminho)}" title="Apagar">✕</button>
+          </div>`).join("")}
+      </div>
+    </div>`).join("");
+  box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => pickFiles(files => uploadTo(b.dataset.add, files)));
+  bindThumbs(box);
+}
+
+/* ---------- Desconhecidos ---------- */
+function renderDesc() {
+  const m = $("#main");
+  if (!state.desconhecidos.length) { m.innerHTML = `<div class="card empty">Nenhuma foto de desconhecido guardada.</div>`; return; }
+  m.innerHTML = `
+    <div class="toolbar"><span class="muted">Clique numa foto para cadastrá-la como uma pessoa. Use as fotos tiradas pela própria Ring: elas melhoram muito o reconhecimento.</span></div>
+    <div class="grid">${state.desconhecidos.map(rel => `
+      <div class="thumb" data-open="${esc(rel)}">
+        <img loading="lazy" src="${img(rel, 240)}" alt="">
+        <span class="tag" style="background:var(--chip);color:var(--fg)">${fileTime(rel)}</span>
+        <button class="del danger" data-del="${esc(rel)}" title="Apagar">✕</button>
+      </div>`).join("")}
+    </div>`;
+  bindThumbs(m);
+}
+
+/* ---------- Matches ---------- */
+function renderMatches() {
+  const m = $("#main");
+  const wasLive = $("#live") ? $("#live").checked : true;
+  const rows = logAll.filter(e => e.rota === "/reconhecer");
+  m.innerHTML = `
+    <div class="toolbar"><strong>Últimos reconhecimentos</strong><span class="muted">(${rows.length})</span><div class="spacer"></div>
+      <label class="live"><input type="checkbox" id="live" ${wasLive ? "checked" : ""}> atualizar a cada 5 s</label></div>
+    ${rows.length ? `<table><thead><tr><th>Quando</th><th>Foto</th><th>Resultado</th><th>Rostos</th><th>Tempo</th><th>Origem</th></tr></thead><tbody>
+      ${rows.map((e, i) => {
+        const rostos = e.rostos || [];
+        const chips = e.status !== 200 ? `<span class="chip" style="background:var(--badbg);color:var(--bad)">${esc(e.erro || "erro " + e.status)}</span>`
+          : rostos.length ? rostos.map(r => r.nome
+              ? `<span class="chip ok">${esc(r.nome)} · ${r.similaridade.toFixed(2)}</span>`
+              : `<span class="chip unk">desconhecido${r.melhor_candidato ? ` (${esc(r.melhor_candidato)} ${r.similaridade.toFixed(2)})` : ""}</span>`).join("")
+          : `<span class="muted">nenhum rosto</span>`;
+        return `<tr>
+          <td class="num">${fmtTime(e.ts)}</td>
+          <td>${e.imagem ? `<div class="mthumb" data-match="${i}"><img loading="lazy" src="${img(e.imagem, 180)}" onerror="this.parentNode.replaceWith(Object.assign(document.createElement('span'),{className:'muted',textContent:'expirada'}))"></div>` : `<span class="muted">—</span>`}</td>
+          <td>${chips}</td>
+          <td class="num">${rostos.length}</td>
+          <td class="num">${e.ms} ms</td>
+          <td class="muted">${esc(e.ip)}</td></tr>`;
+      }).join("")}</tbody></table>` : `<div class="card empty">Nenhum reconhecimento ainda. Toque a campainha ou use “Testar foto”.</div>`}`;
+  m.querySelectorAll("[data-match]").forEach(el => el.onclick = () => openMatch(rows[+el.dataset.match]));
+  $("#live").onchange = render;
+}
+
+/* ---------- Requisições ---------- */
+function renderReqs() {
+  const m = $("#main");
+  const wasLive = $("#live") ? $("#live").checked : true;
+  const detail = e => {
+    if (e.erro) return esc(e.erro);
+    if (e.rota === "/reconhecer") return (e.nomes || []).length ? "nomes: " + esc(e.nomes.join(", ")) : `${(e.rostos || []).length} rosto(s), nenhum nome`;
+    if (e.nome) return "nome: " + esc(e.nome) + (e.origem ? " ← " + esc(e.origem) : "");
+    if (e.caminho) return esc(e.caminho);
+    if (e.pessoas) return esc(Object.entries(e.pessoas).map(([k, v]) => `${k} (${v})`).join(", ") || "banco vazio");
+    return "";
+  };
+  m.innerHTML = `
+    <div class="toolbar"><strong>Requisições à API</strong><span class="muted">(últimas ${logAll.length}; GETs da interface não entram)</span><div class="spacer"></div>
+      <label class="live"><input type="checkbox" id="live" ${wasLive ? "checked" : ""}> atualizar a cada 5 s</label></div>
+    ${logAll.length ? `<table><thead><tr><th>Quando</th><th>Método</th><th>Rota</th><th>Status</th><th>Tempo</th><th>IP</th><th>Detalhe</th></tr></thead><tbody>
+      ${logAll.map(e => `<tr>
+        <td class="num">${fmtTime(e.ts)}</td><td>${esc(e.metodo)}</td><td><code>${esc(e.rota)}</code></td>
+        <td class="st s${String(e.status)[0]}">${e.status}</td><td class="num">${e.ms} ms</td>
+        <td class="muted">${esc(e.ip)}</td><td class="details" title="${detail(e)}">${detail(e)}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="card empty">Nenhuma requisição registrada.</div>`}`;
+  $("#live").onchange = render;
+}
+
+/* ---------- Ações ---------- */
+function bindThumbs(root) {
+  root.querySelectorAll("[data-del]").forEach(b => b.onclick = ev => { ev.stopPropagation(); delPhoto(b.dataset.del); });
+  root.querySelectorAll("[data-open]").forEach(t => t.onclick = () => openPhoto(t.dataset.open));
+}
+
+function pickFiles(cb) {
+  const fp = $("#filePick");
+  fp.value = ""; fp.onchange = () => fp.files.length && cb([...fp.files]); fp.click();
+}
+
+async function uploadTo(name, files) {
+  let ok = 0;
+  for (const f of files) {
+    try { await api(`/cadastrar?nome=${encodeURIComponent(name)}`, { method: "POST", body: f }); ok++; }
+    catch (e) { toast(`${f.name}: ${e.message}`, true); }
+  }
+  if (ok) toast(`${ok} foto${ok > 1 ? "s" : ""} adicionada${ok > 1 ? "s" : ""} a ${name}`);
+  await loadAll();
+}
+
+async function delPhoto(rel) {
+  if (!confirm(`Apagar ${rel}?`)) return;
+  try { await api(`/api/foto?caminho=${encodeURIComponent(rel)}`, { method: "DELETE" }); toast("Foto apagada"); $("#dlg").close(); await loadAll(); }
+  catch (e) { toast(e.message, true); }
+}
+
+async function assign(rel, name) {
+  name = name.trim();
+  if (!name) return toast("Escreva ou escolha um nome", true);
+  try {
+    const r = await api(`/api/atribuir?origem=${encodeURIComponent(rel)}&nome=${encodeURIComponent(name)}`, { method: "POST" });
+    toast(`Cadastrado como ${r.nome} (${r.fotos} fotos)`); $("#dlg").close(); await loadAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+function assignControls(rel) {
+  return `<input type="text" id="assignName" list="names" placeholder="Nome (existente ou novo)" maxlength="40">
+    <datalist id="names">${state.pessoas.map(p => `<option value="${esc(p.nome)}">`).join("")}</datalist>
+    <button class="primary" id="btnAssign">${rel.startsWith("historico/") ? "Cadastrar cópia como" : "Cadastrar como"}</button>`;
+}
+
+function openPhoto(rel) {
+  const d = $("#dlg");
+  const isFace = rel.startsWith("faces/");
+  d.innerHTML = `
+    <div class="boxwrap"><img src="${img(rel, 1100)}" alt=""></div>
+    <div class="dlg-actions">
+      <span class="muted">${esc(rel)}</span><div class="spacer"></div>
+      ${isFace ? "" : assignControls(rel)}
+      <button class="danger" id="btnDel">Apagar</button>
+      <button id="btnClose">Fechar</button>
+    </div>`;
+  if (!isFace) { $("#btnAssign", d).onclick = () => assign(rel, $("#assignName", d).value); $("#assignName", d).onkeydown = ev => ev.key === "Enter" && assign(rel, ev.target.value); }
+  $("#btnDel", d).onclick = () => delPhoto(rel);
+  $("#btnClose", d).onclick = () => d.close();
+  d.showModal();
+}
+
+function boxesHtml(rostos, size) {
+  if (!size) return "";
+  const [W, H] = size;
+  return rostos.map(r => {
+    const [x, y, w, h] = r.caixa;
+    const label = r.nome ? `${r.nome} ${r.similaridade.toFixed(2)}` : `? ${r.melhor_candidato ? r.melhor_candidato + " " + r.similaridade.toFixed(2) : ""}`;
+    return `<div class="box ${r.nome ? "ok" : ""}" style="left:${x / W * 100}%;top:${y / H * 100}%;width:${w / W * 100}%;height:${h / H * 100}%"><span>${esc(label)}</span></div>`;
+  }).join("");
+}
+
+function openMatch(e) {
+  const d = $("#dlg");
+  d.innerHTML = `
+    <div class="boxwrap"><img src="${img(e.imagem)}" alt="">${boxesHtml(e.rostos || [], e.tamanho)}</div>
+    <div class="dlg-actions">
+      <span class="muted">${fmtTime(e.ts)} · ${e.ms} ms · ${esc(e.ip)}</span><div class="spacer"></div>
+      ${assignControls(e.imagem)}
+      <button id="btnClose">Fechar</button>
+    </div>
+    <p class="muted" style="margin:8px 0 0;font-size:12.5px">Para cadastrar, o rosto usado é o maior da foto.</p>`;
+  $("#btnAssign", d).onclick = () => assign(e.imagem, $("#assignName", d).value);
+  $("#assignName", d).onkeydown = ev => ev.key === "Enter" && assign(e.imagem, ev.target.value);
+  $("#btnClose", d).onclick = () => d.close();
+  d.showModal();
+}
+
+async function withBusy(btn, fn) { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; } }
+
+$("#btnRefresh").onclick = ev => withBusy(ev.currentTarget, async () => { await loadAll(); toast("Atualizado"); });
+$("#btnReload").onclick = ev => withBusy(ev.currentTarget, async () => {
+  const r = await api("/recarregar", { method: "POST" });
+  await loadAll(); toast(`Banco recarregado: ${Object.keys(r).length} pessoas`);
+});
+$("#btnTest").onclick = () => pickFiles(async files => {
+  try {
+    const r = await api("/reconhecer", { method: "POST", body: files[0] });
+    toast(r.nomes.length ? `Reconhecido: ${r.nomes.join(", ")} (${r.ms} ms)` : `${r.rostos.length} rosto(s), nenhum nome (${r.ms} ms)`);
+    await loadAll();
+    tab = "matches"; location.hash = tab; render();
+    const first = logAll.find(e => e.rota === "/reconhecer");
+    if (first?.imagem) openMatch(first);
+  } catch (e) { toast(e.message, true); }
+});
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; location.hash = tab; render(); });
+$("#dlg").addEventListener("click", ev => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
+
+loadAll().catch(e => toast(e.message, true));
+</script>
+</body>
+</html>

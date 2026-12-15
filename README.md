@@ -5,6 +5,17 @@ Microserviço leve de reconhecimento facial para anunciar quem tocou a campainha
 - Detecção: OpenCV **YuNet**; reconhecimento: OpenCV **SFace** (modelos ONNX do OpenCV Zoo)
 - Só CPU, não precisa de AVX2 nem GPU; dependências: `opencv-python-headless` e `numpy`
 - Servidor HTTP da biblioteca padrão do Python, sem banco de dados: as fotos ficam em `faces/<Nome>/`
+- Interface web em `http://<host>:8099/` para ver pessoas, fotos, desconhecidos, matches e requisições
+
+## Interface web
+
+Abra `http://192.168.1.30:8099/`. Se houver `FACE_API_KEY`, a página pede a chave uma vez e a guarda num cookie.
+
+- **Pessoas**: pastas de `faces/` com as fotos; borda vermelha = foto sem rosto detectado (ignorada). Adicionar fotos, criar pessoa, apagar foto.
+- **Desconhecidos**: snapshots com rostos não reconhecidos; clique para cadastrar como uma pessoa (a foto é movida) ou apagar.
+- **Matches**: últimos `/reconhecer` com miniatura, nomes e similaridade; clique para ver as caixas dos rostos e cadastrar uma cópia.
+- **Requisições**: log das chamadas à API (rota, status, tempo, IP, detalhe), persistido em `log.jsonl` (últimas 500).
+- Botões **Recarregar banco** (relê `faces/`), **Atualizar** e **Testar foto** (envia uma imagem para `/reconhecer`).
 
 ## Instalação (Debian / LXC)
 
@@ -21,7 +32,7 @@ journalctl -u face-match -f
 
 ## API
 
-O corpo das requisições é a imagem crua (JPEG/PNG). Se `FACE_API_KEY` estiver definida, envie o header `X-API-Key`.
+O corpo das requisições é a imagem crua (JPEG/PNG). Se `FACE_API_KEY` estiver definida, envie o header `X-API-Key` (a UI usa o cookie `face_key`).
 
 | Método | Rota | Descrição |
 |---|---|---|
@@ -29,6 +40,11 @@ O corpo das requisições é a imagem crua (JPEG/PNG). Se `FACE_API_KEY` estiver
 | POST | `/cadastrar?nome=Luiza` | Guarda a foto em `faces/Luiza/` e adiciona ao banco |
 | GET | `/pessoas` | Quantas fotos cada pessoa tem |
 | POST | `/recarregar` | Relê a pasta `faces/` |
+| GET | `/api/estado` | Pessoas, fotos, desconhecidos e configuração |
+| GET | `/api/log?tipo=match\|todos&n=150` | Últimas requisições |
+| POST | `/api/atribuir?origem=<caminho>&nome=X` | Cadastra uma foto de `desconhecidos/` (move) ou `historico/` (copia) |
+| DELETE | `/api/foto?caminho=<caminho>` | Apaga uma foto |
+| GET | `/img/<caminho>?w=240` | Imagem, com miniatura opcional |
 
 ```bash
 K="X-API-Key: troque-isto"
@@ -46,11 +62,12 @@ Cada rosto em `rostos` traz `nome` (ou `null`), `melhor_candidato`, `similaridad
 | `FACE_THRESHOLD` | `0.40` | Similaridade mínima para aceitar um nome (o OpenCV recomenda 0.363 para o SFace) |
 | `FACE_API_KEY` | vazio | Exige o header `X-API-Key` quando definida |
 | `FACE_KEEP_UNKNOWN` | `200` | Snapshots com rostos desconhecidos guardados em `desconhecidos/` (0 desliga) |
-| `FACE_DIR` | pasta do script | Onde ficam `models/`, `faces/` e `desconhecidos/` |
+| `FACE_KEEP_HISTORY` | `100` | Snapshots de todos os `/reconhecer` guardados em `historico/`, usados na aba Matches (0 desliga) |
+| `FACE_DIR` | pasta do script | Onde ficam `models/`, `faces/`, `desconhecidos/`, `historico/` e `log.jsonl` |
 
 ## Dicas
 
-- Cadastre 3–5 fotos por pessoa, de preferência **tiradas pela própria Ring** (ângulo de cima, IR à noite). A pasta `desconhecidos/` é uma boa fonte: mova a foto para `faces/<Nome>/` e chame `/recarregar`.
+- Cadastre 3–5 fotos por pessoa, de preferência **tiradas pela própria Ring** (ângulo de cima, IR à noite). A aba **Desconhecidos** da interface é a forma mais fácil de fazer isso.
 - Ajuste o limiar olhando `similaridade` e `melhor_candidato` dos toques reais.
 - Cadastre apenas pessoas que concordaram (dados faciais são dados biométricos pelo RGPD/AVG). Tudo roda localmente.
 

@@ -1,6 +1,8 @@
 models/*.onnx
 faces/
 desconhecidos/
+historico/
+log.jsonl
 venv/
 __pycache__/
 .env
