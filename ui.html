@@ -74,6 +74,11 @@
   .box span { position: absolute; left: -2px; top: -22px; font-size: 12px; padding: 1px 6px; border-radius: 4px;
               background: var(--warn); color: #000; white-space: nowrap; }
   .box.ok span { background: var(--ok); color: #000; }
+  .box.click { cursor: pointer; }
+  .box.click:hover { box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
+  .box.sel { border-color: var(--accent); border-width: 3px; box-shadow: 0 0 0 3px rgba(37,99,235,.35); }
+  .box.sel span { background: var(--accent); color: #fff; }
+  .facebar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; min-height: 34px; }
   dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); padding: 16px; max-width: 96vw; }
   dialog::backdrop { background: rgba(0,0,0,.55); }
   .dlg-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
@@ -225,7 +230,7 @@ function renderDesc() {
   const m = $("#main");
   if (!state.desconhecidos.length) { m.innerHTML = `<div class="card empty">Nenhuma foto de desconhecido guardada.</div>`; return; }
   m.innerHTML = `
-    <div class="toolbar"><span class="muted">Clique numa foto para cadastrá-la como uma pessoa. Use as fotos tiradas pela própria Ring: elas melhoram muito o reconhecimento.</span></div>
+    <div class="toolbar"><span class="muted">Clique numa foto e depois em cada rosto para dar um nome. As fotos tiradas pela própria Ring melhoram muito o reconhecimento.</span></div>
     <div class="grid">${state.desconhecidos.map(rel => `
       <div class="thumb" data-open="${esc(rel)}">
         <img loading="lazy" src="${img(rel, 240)}" alt="">
@@ -315,63 +320,101 @@ async function delPhoto(rel) {
   catch (e) { toast(e.message, true); }
 }
 
-async function assign(rel, name) {
+/* ---------- Visualizador: caixas clicáveis para dar nome a cada rosto ---------- */
+let viewer = null;  // { rel, rostos, tamanho, sel, meta }
+
+function boxLabel(r) {
+  if (r.nome) return `${r.nome} ${r.similaridade.toFixed(2)}`;
+  return r.melhor_candidato ? `? ${r.melhor_candidato} ${r.similaridade.toFixed(2)}` : "?";
+}
+
+function renderViewer() {
+  const d = $("#dlg"), v = viewer;
+  const [W, H] = v.tamanho || [1, 1];
+  $("#boxes", d).innerHTML = (v.rostos || []).map((r, i) => {
+    const [x, y, w, h] = r.caixa;
+    return `<div class="box ${r.nome ? "ok" : ""} ${v.editable ? "click" : ""} ${v.sel === i ? "sel" : ""}" data-i="${i}"
+      style="left:${x / W * 100}%;top:${y / H * 100}%;width:${w / W * 100}%;height:${h / H * 100}%"><span>${esc(boxLabel(r))}</span></div>`;
+  }).join("");
+  const bar = $("#facebar", d);
+  const n = (v.rostos || []).length, known = (v.rostos || []).filter(r => r.nome).length;
+  if (!v.editable) {
+    bar.innerHTML = `<span class="muted">${n} rosto(s) detectado(s).</span>`;
+  } else if (v.sel === null) {
+    bar.innerHTML = v.rostos === null ? `<span class="muted">Detectando rostos…</span>`
+      : n ? `<span class="muted">${n} rosto(s), ${known} reconhecido(s). <b>Clique num rosto para dar um nome.</b></span>`
+          : `<span class="muted">Nenhum rosto detectado nesta foto.</span>`;
+  } else {
+    const r = v.rostos[v.sel];
+    bar.innerHTML = `
+      <span>Rosto ${v.sel + 1} de ${n}:</span>
+      <input type="text" id="faceName" list="names" placeholder="Nome (existente ou novo)" maxlength="40" value="${esc(r.nome || "")}">
+      <datalist id="names">${state.pessoas.map(p => `<option value="${esc(p.nome)}">`).join("")}</datalist>
+      <button class="primary" id="btnSaveFace">${r.nome ? "Confirmar / corrigir" : "Salvar nome"}</button>
+      <button id="btnNextFace" title="Próximo rosto sem nome">Próximo sem nome →</button>
+      <span class="muted" style="font-size:12.5px">${r.nome ? "Salvar de novo acrescenta este rosto como mais uma foto da pessoa." : ""}</span>`;
+    const inp = $("#faceName", d);
+    inp.focus(); inp.select();
+    const save = () => saveFace(inp.value);
+    $("#btnSaveFace", d).onclick = save;
+    inp.onkeydown = ev => { if (ev.key === "Enter") save(); if (ev.key === "Escape") { ev.preventDefault(); viewer.sel = null; renderViewer(); } };
+    $("#btnNextFace", d).onclick = () => selectNextUnnamed();
+  }
+  d.querySelectorAll(".box.click").forEach(b => b.onclick = ev => { ev.stopPropagation(); viewer.sel = +b.dataset.i; renderViewer(); });
+}
+
+function selectNextUnnamed() {
+  const rs = viewer.rostos || [];
+  const start = viewer.sel === null ? 0 : viewer.sel + 1;
+  for (let k = 0; k < rs.length; k++) {
+    const i = (start + k) % rs.length;
+    if (!rs[i].nome) { viewer.sel = i; return renderViewer(); }
+  }
+  viewer.sel = null; renderViewer(); toast("Todos os rostos já têm nome");
+}
+
+async function loadViewerFaces() {
+  const r = await api(`/api/rostos?caminho=${encodeURIComponent(viewer.rel)}`);
+  viewer.rostos = r.rostos; viewer.tamanho = r.tamanho;
+  if (viewer.sel !== null && viewer.sel >= r.rostos.length) viewer.sel = null;
+  renderViewer();
+}
+
+async function saveFace(name) {
   name = name.trim();
   if (!name) return toast("Escreva ou escolha um nome", true);
+  const r = viewer.rostos[viewer.sel];
   try {
-    const r = await api(`/api/atribuir?origem=${encodeURIComponent(rel)}&nome=${encodeURIComponent(name)}`, { method: "POST" });
-    toast(`Cadastrado como ${r.nome} (${r.fotos} fotos)`); $("#dlg").close(); await loadAll();
+    const res = await api(`/api/atribuir?origem=${encodeURIComponent(viewer.rel)}&nome=${encodeURIComponent(name)}&caixa=${r.caixa.join(",")}`, { method: "POST" });
+    toast(`${res.nome}: ${res.fotos} foto${res.fotos > 1 ? "s" : ""}`);
+    state = await api("/api/estado");
+    await loadViewerFaces();
+    selectNextUnnamed();
+    loadAll();
   } catch (e) { toast(e.message, true); }
 }
 
-function assignControls(rel) {
-  return `<input type="text" id="assignName" list="names" placeholder="Nome (existente ou novo)" maxlength="40">
-    <datalist id="names">${state.pessoas.map(p => `<option value="${esc(p.nome)}">`).join("")}</datalist>
-    <button class="primary" id="btnAssign">${rel.startsWith("historico/") ? "Cadastrar cópia como" : "Cadastrar como"}</button>`;
-}
-
-function openPhoto(rel) {
+function openImage(rel, meta = "") {
   const d = $("#dlg");
-  const isFace = rel.startsWith("faces/");
+  const editable = !rel.startsWith("faces/");
+  viewer = { rel, rostos: null, tamanho: null, sel: null, editable };
   d.innerHTML = `
-    <div class="boxwrap"><img src="${img(rel, 1100)}" alt=""></div>
+    <div class="boxwrap"><img src="${img(rel, 1280)}" alt=""><div id="boxes"></div></div>
+    <div class="facebar" id="facebar"></div>
     <div class="dlg-actions">
-      <span class="muted">${esc(rel)}</span><div class="spacer"></div>
-      ${isFace ? "" : assignControls(rel)}
-      <button class="danger" id="btnDel">Apagar</button>
+      <span class="muted">${meta || esc(rel)}</span><div class="spacer"></div>
+      ${rel.startsWith("historico/") ? "" : `<button class="danger" id="btnDel">Apagar foto</button>`}
       <button id="btnClose">Fechar</button>
     </div>`;
-  if (!isFace) { $("#btnAssign", d).onclick = () => assign(rel, $("#assignName", d).value); $("#assignName", d).onkeydown = ev => ev.key === "Enter" && assign(rel, ev.target.value); }
-  $("#btnDel", d).onclick = () => delPhoto(rel);
+  $("#btnDel", d) && ($("#btnDel", d).onclick = () => delPhoto(rel));
   $("#btnClose", d).onclick = () => d.close();
+  renderViewer();
   d.showModal();
+  loadViewerFaces().catch(e => toast(e.message, true));
 }
 
-function boxesHtml(rostos, size) {
-  if (!size) return "";
-  const [W, H] = size;
-  return rostos.map(r => {
-    const [x, y, w, h] = r.caixa;
-    const label = r.nome ? `${r.nome} ${r.similaridade.toFixed(2)}` : `? ${r.melhor_candidato ? r.melhor_candidato + " " + r.similaridade.toFixed(2) : ""}`;
-    return `<div class="box ${r.nome ? "ok" : ""}" style="left:${x / W * 100}%;top:${y / H * 100}%;width:${w / W * 100}%;height:${h / H * 100}%"><span>${esc(label)}</span></div>`;
-  }).join("");
-}
-
-function openMatch(e) {
-  const d = $("#dlg");
-  d.innerHTML = `
-    <div class="boxwrap"><img src="${img(e.imagem)}" alt="">${boxesHtml(e.rostos || [], e.tamanho)}</div>
-    <div class="dlg-actions">
-      <span class="muted">${fmtTime(e.ts)} · ${e.ms} ms · ${esc(e.ip)}</span><div class="spacer"></div>
-      ${assignControls(e.imagem)}
-      <button id="btnClose">Fechar</button>
-    </div>
-    <p class="muted" style="margin:8px 0 0;font-size:12.5px">Para cadastrar, o rosto usado é o maior da foto.</p>`;
-  $("#btnAssign", d).onclick = () => assign(e.imagem, $("#assignName", d).value);
-  $("#assignName", d).onkeydown = ev => ev.key === "Enter" && assign(e.imagem, ev.target.value);
-  $("#btnClose", d).onclick = () => d.close();
-  d.showModal();
-}
+const openPhoto = rel => openImage(rel);
+const openMatch = e => openImage(e.imagem, `${fmtTime(e.ts)} · ${e.ms} ms · ${esc(e.ip)}`);
 
 async function withBusy(btn, fn) { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; } }
 

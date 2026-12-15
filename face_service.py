@@ -6,13 +6,16 @@ Detecção: OpenCV YuNet | Reconhecimento: OpenCV SFace (ONNX, só CPU, não pre
 Interface web em  http://<host>:<porta>/
 
 API (o corpo é a imagem JPEG/PNG crua, ex.: curl --data-binary @foto.jpg):
-  POST   /reconhecer                          -> {"nomes": [...], "rostos": [...], "ms": N}
+  POST   /reconhecer                          -> {"nomes": [...], "desconhecidos": N, "anuncio": "...",
+                                                  "rostos": [...], "ms": N}  (um nome por rosto, todos os rostos)
   POST   /cadastrar?nome=Luiza                -> guarda a foto em faces/Luiza/ e adiciona ao banco
   GET    /pessoas                             -> {"Luiza": 4, ...}
   POST   /recarregar                          -> relê a pasta faces/
   GET    /api/estado                          -> pessoas, fotos, desconhecidos, config
   GET    /api/log?tipo=match|todos&n=100      -> últimas requisições
-  POST   /api/atribuir?origem=<rel>&nome=X    -> cadastra uma foto de desconhecidos/ (move) ou historico/ (copia)
+  GET    /api/rostos?caminho=<rel>            -> detecta e reconhece os rostos de uma foto guardada
+  POST   /api/atribuir?origem=<rel>&nome=X[&caixa=x,y,w,h]
+                                              -> cadastra o rosto da caixa (ou o maior) de desconhecidos/ ou historico/
   DELETE /api/foto?caminho=<rel>              -> apaga uma foto (faces/, desconhecidos/ ou historico/)
   GET    /img/<rel>?w=200                     -> imagem (miniatura opcional)
 
@@ -144,25 +147,92 @@ def counts():
 
 
 def recognize(img: np.ndarray):
+    """Reconhece todos os rostos. Cada nome é dado a no máximo um rosto (o mais parecido)."""
     found = faces_with_embeddings(img)
     with lock:
         stacked = {n: np.stack(list(e.values())) for n, e in db.items() if e}
+    names = list(stacked)
+    # similaridade de cada rosto com cada pessoa (máximo entre as fotos da pessoa)
+    sims = np.array([[float(np.max(stacked[n] @ emb)) for n in names] for _, emb in found]) \
+        if names and found else np.zeros((len(found), 0))
+    # atribuição gulosa: pares (rosto, pessoa) do mais parecido para o menos, sem repetir
+    assigned: dict[int, str] = {}
+    used: set[str] = set()
+    for fi, ni in sorted(np.ndindex(sims.shape), key=lambda ij: -sims[ij]):
+        if sims[fi, ni] < THRESHOLD:
+            break
+        if fi in assigned or names[ni] in used:
+            continue
+        assigned[fi] = names[ni]
+        used.add(names[ni])
     results = []
-    for f, emb in found:
-        best, best_sim = None, -1.0
-        for name, embs in stacked.items():
-            sim = float(np.max(embs @ emb))
-            if sim > best_sim:
-                best, best_sim = name, sim
+    for fi, (f, _) in enumerate(found):
+        best_i = int(np.argmax(sims[fi])) if names else None
         x, y, w, h = (int(v) for v in f[:4])
         results.append({
-            "nome": best if best_sim >= THRESHOLD else None,
-            "melhor_candidato": best,
-            "similaridade": round(best_sim, 3),
+            "nome": assigned.get(fi),
+            "melhor_candidato": names[best_i] if best_i is not None else None,
+            "similaridade": round(float(sims[fi, best_i]), 3) if best_i is not None else -1.0,
             "score_deteccao": round(float(f[14]), 3),
             "caixa": [x, y, w, h],
         })
+    results.sort(key=lambda r: r["caixa"][0])  # da esquerda para a direita
     return results
+
+
+def announcement(names: list[str], unknown: int) -> str:
+    """'Daniel, Luiza e mais uma pessoa estão na porta.' — vazio se ninguém for reconhecido."""
+    if not names:
+        return ""
+    parts = list(names)
+    if unknown == 1:
+        parts.append("mais uma pessoa")
+    elif unknown > 1:
+        parts.append(f"mais {unknown} pessoas")
+    text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " e " + parts[-1]
+    total = len(names) + unknown
+    return f"{text} {'está' if total == 1 else 'estão'} na porta."
+
+
+def _iou(a, b) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    ix = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
+    iy = max(0.0, min(ay + ah, by + bh) - max(ay, by))
+    inter = ix * iy
+    union = aw * ah + bw * bh - inter
+    return inter / union if union > 0 else 0.0
+
+
+def add_face(name: str, img: np.ndarray, box) -> int:
+    """Cadastra o rosto da foto que está na caixa indicada, guardando um recorte com margem."""
+    if not NAME_RE.match(name):
+        raise ValueError("nome inválido (letras, números, espaço, - e _; até 40)")
+    found = faces_with_embeddings(img)
+    if not found:
+        raise ValueError("nenhum rosto encontrado na foto")
+    f, emb = max(found, key=lambda fe: _iou(fe[0][:4], box))
+    if _iou(f[:4], box) < 0.3:
+        raise ValueError("não achei um rosto nessa posição")
+    x, y, w, h = (float(v) for v in f[:4])
+    H, W = img.shape[:2]
+    m = 0.6  # margem para o detector reencontrar o rosto ao recarregar
+    x0, y0 = max(0, int(x - w * m)), max(0, int(y - h * m))
+    x1, y1 = min(W, int(x + w * (1 + m))), min(H, int(y + h * (1 + m)))
+    crop = img[y0:y1, x0:x1]
+    if crop.shape[1] < 160:  # rostos pequenos: amplia o recorte para o detector
+        s = 160 / crop.shape[1]
+        crop = cv2.resize(crop, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+    ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        raise ValueError("falha ao gravar o recorte")
+    person_dir = FACES / name
+    person_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.jpg"
+    (person_dir / fname).write_bytes(buf.tobytes())
+    with lock:
+        db.setdefault(name, {})[fname] = emb
+        return len(db[name])
 
 
 def add_photo(name: str, data: bytes, src_name: str | None = None) -> int:
@@ -339,6 +409,15 @@ class Handler(BaseHTTPRequestHandler):
             n = max(1, min(LOG_SIZE, int((q.get("n") or ["150"])[0])))
             evs = [e for e in reversed(events) if tipo != "match" or e.get("rota") == "/reconhecer"]
             self._send(200, evs[:n])
+        elif url.path == "/api/rostos":
+            path = resolve_rel((q.get("caminho") or [""])[0])
+            if path is None or not path.is_file():
+                return self._send(404, {"erro": "foto não encontrada"})
+            try:
+                img = decode(path.read_bytes())
+            except ValueError as e:
+                return self._send(400, {"erro": str(e)})
+            self._send(200, {"rostos": recognize(img), "tamanho": [img.shape[1], img.shape[0]]})
         elif url.path.startswith("/img/"):
             self._serve_img(url.path[5:], q)
         else:
@@ -374,17 +453,19 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/reconhecer":
                 img = decode(self._body())
                 faces = recognize(img)
-                names = list(dict.fromkeys(f["nome"] for f in faces if f["nome"]))
+                names = [f["nome"] for f in faces if f["nome"]]
+                unknown = sum(1 for f in faces if f["nome"] is None)
+                text = announcement(names, unknown)
                 snap = save_capped(HISTORY, img, KEEP_HISTORY)
-                unknown = any(f["nome"] is None for f in faces)
                 if unknown:
                     save_capped(UNKNOWN, img, KEEP_UNKNOWN)
                 ms = int((time.perf_counter() - self._t0) * 1000)
-                log(f"reconhecer: {len(faces)} rosto(s), nomes={names}, {ms} ms")
-                self._evt.update(nomes=names, rostos=faces, desconhecido=unknown,
+                log(f"reconhecer: {len(faces)} rosto(s), nomes={names}, desconhecidos={unknown}, {ms} ms")
+                self._evt.update(nomes=names, rostos=faces, desconhecido=unknown > 0,
                                  imagem=f"historico/{snap}" if snap else None,
                                  tamanho=[img.shape[1], img.shape[0]])
-                self._send(200, {"nomes": names, "rostos": faces, "ms": ms})
+                self._send(200, {"nomes": names, "desconhecidos": unknown, "anuncio": text,
+                                 "rostos": faces, "ms": ms})
 
             elif url.path == "/cadastrar":
                 name = (q.get("nome") or [""])[0].strip()
@@ -396,14 +477,21 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/atribuir":
                 name = (q.get("nome") or [""])[0].strip()
                 origem = (q.get("origem") or [""])[0]
+                caixa = (q.get("caixa") or [""])[0]
                 src = resolve_rel(origem)
                 if src is None or not src.is_file() or origem.startswith("faces/"):
                     raise ValueError("origem inválida")
-                total = add_photo(name, src.read_bytes())
-                if origem.startswith("desconhecidos/"):
-                    src.unlink(missing_ok=True)
-                log(f"atribuído: {origem} -> {name} ({total} fotos)")
-                self._evt.update(nome=name, origem=origem)
+                if caixa:
+                    try:
+                        box = [float(v) for v in caixa.split(",")]
+                        assert len(box) == 4
+                    except (ValueError, AssertionError):
+                        raise ValueError("caixa inválida (use x,y,w,h)")
+                    total = add_face(name, decode(src.read_bytes()), box)
+                else:
+                    total = add_photo(name, src.read_bytes())  # foto inteira, rosto maior
+                log(f"atribuído: {origem} [{caixa or 'maior rosto'}] -> {name} ({total} fotos)")
+                self._evt.update(nome=name, origem=origem, caixa=caixa or None)
                 self._send(200, {"nome": name, "fotos": total})
 
             elif url.path == "/recarregar":
