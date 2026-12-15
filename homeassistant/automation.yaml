@@ -1,27 +1,57 @@
-alias: Campainha - anunciar visitante
-description: Ring tocou -> snapshot -> face-match -> anúncio na Alexa
-mode: single
-triggers:
-  - trigger: state
-    entity_id: event.porta_da_frente_ding      # ajuste para a sua entidade
-actions:
-  - delay: "00:00:02"
-  - action: camera.snapshot
-    target:
-      entity_id: camera.porta_da_frente_live   # ajuste para a sua entidade
-    data:
-      filename: /config/www/ring/ding.jpg
-  - action: shell_command.reconhecer_rosto
-    response_variable: resp
-  - variables:
-      nomes: "{{ (resp.stdout | from_json(default={})).get('nomes', []) }}"
-  - action: notify.alexa_media_echo_sala      # ajuste para o seu Echo
-    data:
-      message: >-
-        {% if nomes | count > 0 %}
-          {{ nomes | join(' e ') }} {{ 'está' if nomes | count == 1 else 'estão' }} na porta.
-        {% else %}
-          Tem alguém na porta.
-        {% endif %}
-      data:
-        type: announce
+# Pacote do Home Assistant: copie para /config/packages/face_match.yaml
+# face-match: Ring tocou -> snapshot (ring-mqtt) -> face-match no Debian -> anúncio na Alexa do térreo
+# Serviço e interface: http://192.168.1.30:8099/  |  código: github.com/danielbelchior/face-match
+# A chave fica em /config/face_match.key, uma linha:  X-API-Key: <FACE_API_KEY>
+
+shell_command:
+  face_match_reconhecer: >-
+    curl -s -m 15 -H @/config/face_match.key
+    --data-binary @/config/media/face_match/ding.jpg
+    http://192.168.1.30:8099/reconhecer
+
+automation:
+  - id: face_match_campainha
+    alias: "Campainha - anunciar quem está na porta"
+    description: >-
+      Quando a Ring toca, tira um snapshot, pede ao face-match para reconhecer os rostos e
+      anuncia os nomes na Alexa do térreo. Se ninguém for reconhecido, fica em silêncio.
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.front_door_ding_2   # ring-mqtt (mais rápido)
+        to: "on"
+      - trigger: state
+        entity_id: event.front_door_ding             # integração Ring (reserva)
+        not_from: unavailable
+    variables:
+      nomes: []
+      anuncio: ""
+      rostos: 0
+    actions:
+      - delay: "00:00:03"   # dá tempo ao ring-mqtt de gerar o snapshot do toque
+      - repeat:             # até 3 tentativas, caso o snapshot ainda não mostre o rosto
+          sequence:
+            - action: camera.snapshot
+              target:
+                entity_id: camera.front_door_snapshot
+              data:
+                filename: /config/media/face_match/ding.jpg
+            - action: shell_command.face_match_reconhecer
+              response_variable: resp
+            - variables:
+                resultado: "{{ resp.stdout | from_json(default={}) }}"
+                nomes: "{{ resultado.get('nomes', []) }}"
+                anuncio: "{{ resultado.get('anuncio', '') }}"
+                rostos: "{{ resultado.get('rostos', []) | count }}"
+            - if: "{{ rostos == 0 and repeat.index < 3 }}"
+              then:
+                - delay: "00:00:03"
+          until: "{{ rostos > 0 or repeat.index >= 3 }}"
+      - condition: template
+        value_template: "{{ anuncio != '' }}"   # só fala se reconheceu alguém
+      - action: notify.send_message
+        target:
+          entity_id: notify.terreo_announce
+        data:
+          message: "{{ anuncio }}"   # ex.: "Daniel, Luiza e mais uma pessoa estão na porta."

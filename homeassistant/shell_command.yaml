@@ -1,5 +1,7 @@
 # Em configuration.yaml:  shell_command: !include homeassistant/shell_command.yaml
 # (ou copie a entrada abaixo para dentro do seu shell_command:)
-reconhecer_rosto: >-
-  curl -s -m 10 -H "X-API-Key: troque-isto" --data-binary @/config/www/ring/ding.jpg
+# /config/face_match.key tem uma linha:  X-API-Key: <FACE_API_KEY>
+face_match_reconhecer: >-
+  curl -s -m 15 -H @/config/face_match.key
+  --data-binary @/config/media/face_match/ding.jpg
   http://192.168.1.30:8099/reconhecer

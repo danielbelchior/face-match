@@ -12,8 +12,8 @@ Microserviço leve de reconhecimento facial para anunciar quem tocou a campainha
 Abra `http://192.168.1.30:8099/`. Se houver `FACE_API_KEY`, a página pede a chave uma vez e a guarda num cookie.
 
 - **Pessoas**: pastas de `faces/` com as fotos; borda vermelha = foto sem rosto detectado (ignorada). Adicionar fotos, criar pessoa, apagar foto.
-- **Desconhecidos**: snapshots com rostos não reconhecidos; clique para cadastrar como uma pessoa (a foto é movida) ou apagar.
-- **Matches**: últimos `/reconhecer` com miniatura, nomes e similaridade; clique para ver as caixas dos rostos e cadastrar uma cópia.
+- **Desconhecidos**: snapshots com rostos não reconhecidos. Abra a foto e **clique em cada rosto para dar um nome**; o recorte daquele rosto vira uma foto da pessoa. “Próximo sem nome” pula para o rosto seguinte.
+- **Matches**: últimos `/reconhecer` com miniatura, nomes e similaridade; abra para ver as caixas e nomear ou corrigir qualquer rosto do mesmo jeito.
 - **Requisições**: log das chamadas à API (rota, status, tempo, IP, detalhe), persistido em `log.jsonl` (últimas 500).
 - Botões **Recarregar banco** (relê `faces/`), **Atualizar** e **Testar foto** (envia uma imagem para `/reconhecer`).
 
@@ -36,13 +36,14 @@ O corpo das requisições é a imagem crua (JPEG/PNG). Se `FACE_API_KEY` estiver
 
 | Método | Rota | Descrição |
 |---|---|---|
-| POST | `/reconhecer` | Retorna `{"nomes": [...], "rostos": [...], "ms": N}` |
+| POST | `/reconhecer` | Reconhece todos os rostos: `{"nomes": [...], "desconhecidos": N, "anuncio": "...", "rostos": [...], "ms": N}` |
 | POST | `/cadastrar?nome=Luiza` | Guarda a foto em `faces/Luiza/` e adiciona ao banco |
 | GET | `/pessoas` | Quantas fotos cada pessoa tem |
 | POST | `/recarregar` | Relê a pasta `faces/` |
 | GET | `/api/estado` | Pessoas, fotos, desconhecidos e configuração |
 | GET | `/api/log?tipo=match\|todos&n=150` | Últimas requisições |
-| POST | `/api/atribuir?origem=<caminho>&nome=X` | Cadastra uma foto de `desconhecidos/` (move) ou `historico/` (copia) |
+| GET | `/api/rostos?caminho=<caminho>` | Detecta e reconhece os rostos de uma foto guardada |
+| POST | `/api/atribuir?origem=<caminho>&nome=X&caixa=x,y,w,h` | Cadastra o rosto daquela caixa (sem `caixa`: o maior rosto) de uma foto de `desconhecidos/` ou `historico/` |
 | DELETE | `/api/foto?caminho=<caminho>` | Apaga uma foto |
 | GET | `/img/<caminho>?w=240` | Imagem, com miniatura opcional |
 
@@ -52,7 +53,10 @@ curl -H "$K" --data-binary @luiza1.jpg "http://192.168.1.30:8099/cadastrar?nome=
 curl -H "$K" --data-binary @teste.jpg  http://192.168.1.30:8099/reconhecer
 ```
 
-Cada rosto em `rostos` traz `nome` (ou `null`), `melhor_candidato`, `similaridade` (cosseno), `score_deteccao` e `caixa`.
+Cada rosto em `rostos` (da esquerda para a direita) traz `nome` (ou `null`), `melhor_candidato`, `similaridade` (cosseno), `score_deteccao` e `caixa`.
+Cada pessoa é atribuída a no máximo um rosto (o mais parecido), então a mesma pessoa não aparece duas vezes.
+
+`anuncio` já vem pronto para falar, com todo mundo: `"Daniel, Luiza e mais uma pessoa estão na porta."`. Fica vazio quando ninguém é reconhecido.
 
 ## Configuração (`.env`)
 
@@ -73,4 +77,4 @@ Cada rosto em `rostos` traz `nome` (ou `null`), `melhor_candidato`, `similaridad
 
 ## Home Assistant
 
-Veja [`homeassistant/`](homeassistant/): `shell_command` que envia o snapshot e uma automação que anuncia na Alexa via [Alexa Media Player](https://github.com/alandtse/alexa_media_player). Se o `camera.snapshot` reclamar do caminho, adicione `/config/www` a `homeassistant: allowlist_external_dirs`.
+Veja [`homeassistant/automation.yaml`](homeassistant/automation.yaml): um pacote com o `shell_command` e a automação (toque da Ring via ring-mqtt → snapshot → `/reconhecer` → anúncio na Alexa com todos os nomes, via integração Alexa Devices). Copie para `/config/packages/` e reinicie o HA. O snapshot fica em `/config/media/face_match/` (não em `/config/www`, que é acessível sem login); `/config/media` precisa estar em `homeassistant: allowlist_external_dirs`.
