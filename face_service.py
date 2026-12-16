@@ -180,11 +180,18 @@ def recognize(img: np.ndarray):
     return results
 
 
+def spoken_names(names: list[str]) -> list[str]:
+    """Primeiro nome para falar ('Sílvia Almeida' -> 'Sílvia'); nome completo se o primeiro se repetir."""
+    first = [n.split()[0] for n in names]
+    return [f if first.count(f) == 1 else n for f, n in zip(first, names)]
+
+
 def announcement(names: list[str], unknown: int) -> str:
-    """'Daniel, Luiza e mais uma pessoa estão na porta.' — vazio se ninguém for reconhecido."""
+    """'Daniel, Luiza e mais uma pessoa estão na porta.' — vazio se ninguém for reconhecido.
+    Os nomes cadastrados podem ser completos; o anúncio usa só o primeiro nome."""
     if not names:
         return ""
-    parts = list(names)
+    parts = spoken_names(names)
     if unknown == 1:
         parts.append("mais uma pessoa")
     elif unknown > 1:
