@@ -16,6 +16,9 @@ API (o corpo é a imagem JPEG/PNG crua, ex.: curl --data-binary @foto.jpg):
   GET    /api/rostos?caminho=<rel>            -> detecta e reconhece os rostos de uma foto guardada
   POST   /api/atribuir?origem=<rel>&nome=X[&caixa=x,y,w,h]
                                               -> cadastra o rosto da caixa (ou o maior) de desconhecidos/ ou historico/
+  POST   /api/importar?nome=X                 -> recebe uma foto para importação (ex.: do Google Photos)
+  POST   /api/importar/processar?nome=X&max=10
+                                              -> acha o rosto que se repete nas fotos recebidas e cadastra os melhores recortes
   DELETE /api/foto?caminho=<rel>              -> apaga uma foto (faces/, desconhecidos/ ou historico/)
   GET    /img/<rel>?w=200                     -> imagem (miniatura opcional)
 
@@ -50,6 +53,7 @@ MODELS = BASE / "models"
 FACES = BASE / "faces"
 UNKNOWN = BASE / "desconhecidos"
 HISTORY = BASE / "historico"
+IMPORT = BASE / "importar"
 LOG_FILE = BASE / "log.jsonl"
 UI_FILE = APP_DIR / "ui.html"
 DET_MODEL = MODELS / "face_detection_yunet_2023mar.onnx"
@@ -240,6 +244,78 @@ def add_face(name: str, img: np.ndarray, box) -> int:
     with lock:
         db.setdefault(name, {})[fname] = emb
         return len(db[name])
+
+
+def import_store(name: str, data: bytes) -> int:
+    """Guarda uma foto recebida para importação em importar/<nome>/. Retorna quantas já chegaram."""
+    if not NAME_RE.match(name):
+        raise ValueError("nome inválido (letras, números, espaço, - e _; até 40)")
+    img = decode(data)
+    folder = IMPORT / name
+    folder.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(folder / f"{uuid.uuid4().hex[:10]}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    return len(list(folder.glob("*.jpg")))
+
+
+def import_process(name: str, keep: int = 10, min_sim: float = 0.45) -> dict:
+    """Escolhe, em cada foto importada, o rosto da pessoa e cadastra os `keep` melhores recortes.
+
+    O rosto da pessoa é o que se repete entre as fotos: se ela já está cadastrada, usa as fotos
+    dela como referência; senão, usa o rosto que aparece parecido no maior número de fotos.
+    Fotos em que o rosto não bate, ou em que dois rostos batem quase igual, são descartadas."""
+    folder = IMPORT / name
+    if not NAME_RE.match(name) or not folder.is_dir():
+        raise ValueError("nada para importar com esse nome")
+    items = []  # (img, [(face, emb), ...])
+    for p in sorted(folder.glob("*.jpg")):
+        img = cv2.imread(str(p))
+        if img is None:
+            continue
+        faces = [(f, e) for f, e in faces_with_embeddings(img) if min(f[2], f[3]) >= 40]
+        if faces:
+            items.append((img, faces))
+    total_fotos = len(list(folder.glob("*.jpg")))
+    try:
+        if not items:
+            raise ValueError("nenhum rosto encontrado nas fotos")
+        with lock:
+            known = list(db.get(name, {}).values())
+        if known:
+            centroid = np.mean(known, axis=0)
+            origem = "cadastro existente"
+        else:
+            all_faces = [(i, e) for i, (_, fs) in enumerate(items) for _, e in fs]
+            best, support = None, -1
+            for i, e in all_faces:
+                s = len({j for j, e2 in all_faces if j != i and float(e @ e2) > min_sim})
+                if s > support:
+                    best, support = e, s
+            if support < 2:
+                raise ValueError("não achei um rosto que se repita em pelo menos 3 fotos")
+            matches = []
+            for _, fs in items:
+                sims = [float(e @ best) for _, e in fs]
+                if max(sims) > min_sim:
+                    matches.append(fs[int(np.argmax(sims))][1])
+            centroid = np.mean(matches, axis=0)
+            origem = f"rosto que se repete em {support + 1} fotos"
+        centroid = centroid / (np.linalg.norm(centroid) + 1e-9)
+        chosen = []
+        for img, fs in items:
+            sims = sorted(((float(e @ centroid), k) for k, (_, e) in enumerate(fs)), reverse=True)
+            s, k = sims[0]
+            if s < min_sim or (len(sims) > 1 and sims[1][0] > s - 0.08):
+                continue  # não é a pessoa, ou ambíguo
+            chosen.append((s, img, [float(v) for v in fs[k][0][:4]]))
+        chosen.sort(key=lambda c: -c[0])
+        saved = 0
+        for _, img, box in chosen[:keep]:
+            add_face(name, img, box)
+            saved += 1
+        return {"nome": name, "fotos": total_fotos, "com_rosto": len(items), "aceitas": len(chosen),
+                "salvas": saved, "referencia": origem}
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def add_photo(name: str, data: bytes, src_name: str | None = None) -> int:
@@ -500,6 +576,19 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"atribuído: {origem} [{caixa or 'maior rosto'}] -> {name} ({total} fotos)")
                 self._evt.update(nome=name, origem=origem, caixa=caixa or None)
                 self._send(200, {"nome": name, "fotos": total})
+
+            elif url.path == "/api/importar":
+                self._evt = None  # uma entrada por foto encheria o log; o processamento é registrado
+                name = (q.get("nome") or [""])[0].strip()
+                self._send(200, {"nome": name, "recebidas": import_store(name, self._body())})
+
+            elif url.path == "/api/importar/processar":
+                name = (q.get("nome") or [""])[0].strip()
+                keep = max(1, min(30, int((q.get("max") or ["10"])[0])))
+                res = import_process(name, keep)
+                log(f"importado: {res}")
+                self._evt.update(nome=name, importacao=res)
+                self._send(200, res)
 
             elif url.path == "/recarregar":
                 load_db()

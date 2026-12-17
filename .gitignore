@@ -6,3 +6,4 @@ log.jsonl
 venv/
 __pycache__/
 .env
+importar/
